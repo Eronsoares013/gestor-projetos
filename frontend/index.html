@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestor de Projetos e Tarefas</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232a78d6'/%3E%3Crect x='6' y='8' width='14' height='4' rx='2' fill='white'/%3E%3Crect x='11' y='14' width='15' height='4' rx='2' fill='white'/%3E%3Crect x='8' y='20' width='10' height='4' rx='2' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><i></i> Gestor de Projetos</div>
+  <nav class="tabs" id="tabs">
+    <button class="tab" data-view="dashboard">Dashboard</button>
+    <button class="tab" data-view="gantt">Gantt</button>
+    <button class="tab" data-view="lista">Lista</button>
+    <button class="tab" data-view="kanban">Kanban</button>
+    <button class="tab" data-view="recursos">Recursos</button>
+    <button class="tab" data-view="historico">Histórico</button>
+  </nav>
+  <div class="spacer"></div>
+  <span class="small muted" id="conexao"><span class="dot"></span>conectando…</span>
+  <details class="menu bell" id="menu-alertas">
+    <summary class="btn" title="Alertas de prazo">🔔<span class="badge hidden" id="badge">0</span></summary>
+    <div class="menu-pop alert-pop" id="alertas-pop"></div>
+  </details>
+  <a class="btn hidden" id="btn-baixar" target="_blank" rel="noopener" title="Baixar o aplicativo Android (APK)">📱 App do celular</a>
+  <button class="btn" id="btn-sync" title="Sincronizar com o Google Drive">☁ <span id="sync-rot">Sincronizar</span></button>
+  <button class="btn" id="btn-importar" title="Importar cronograma (.xlsx exportado daqui ou .xml do MS Project)">Importar</button>
+  <input type="file" id="arq-importar" accept=".xlsx,.xml" hidden>
+  <details class="menu" id="menu-exportar">
+    <summary class="btn">Exportar ▾</summary>
+    <div class="menu-pop">
+      <a id="exp-xlsx" href="#">Excel (.xlsx)</a>
+      <a id="exp-pdf" href="#">PDF</a>
+      <a id="exp-xml" href="#" title="Exige um projeto selecionado. Formato experimental.">XML do MS Project</a>
+    </div>
+  </details>
+  <button class="btn" id="btn-tema" title="Alternar tema">◐</button>
+  <button class="btn" id="btn-usuario" title="Quem está usando (aparece no histórico)">👤 <span id="usuario"></span></button>
+</header>
+<main id="main"></main>
+<div id="modal-root"></div>
+<div class="toasts" id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
