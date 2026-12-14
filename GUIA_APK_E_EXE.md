@@ -64,3 +64,8 @@ Depois que o GitHub terminar de construir, ele publica uma **Release** com `Gest
 - no **APK** aparece, em ☁ Sincronizar, o botão para baixar o `GestorProjetos.exe`.
 
 Para os links abrirem sem login, deixe o repositório **público** (os dados do seu projeto ficam só no seu PC/Drive, não no repositório).
+
+## Jornada (horas por dia) e modelo de projeto
+
+- **Recursos → Calendário de trabalho → Jornada:** informe as horas de cada dia da semana (0 = sem trabalho). Ex.: Seg–Sex 8 h e Sáb 4 h; para a escala 6x1, Seg–Sáb com horas e Dom 0. Cada tarefa passa a mostrar as **horas previstas** (soma da jornada dos dias dela). Feriados e dias extras continuam em *Exceções por data*.
+- **Duplicar projeto:** em *Editar projeto* → **⧉ Duplicar**. Copia tarefas, dependências e recursos com o andamento zerado e desloca as datas para o novo início. Serve de modelo (ex.: montagem de transformador).
