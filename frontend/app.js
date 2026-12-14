@@ -24,6 +24,7 @@ const CAMPO_TXT = {
   criada: 'criação', excluida: 'exclusão', nome: 'nome', data_inicio: 'início', data_fim: 'fim', duracao: 'duração (dias úteis)',
   percentual: '% concluído', responsavel: 'responsável', prioridade: 'prioridade', status: 'status', marco: 'marco',
   notas: 'notas', predecessoras: 'predecessoras', recursos: 'recursos', pai: 'tarefa pai',
+  horas_apontadas: 'horas apontadas', horas_removidas: 'horas removidas',
 };
 
 const S = {
@@ -33,6 +34,7 @@ const S = {
   zoom: lsGet('gp_zoom') || 'dia',
   colapsados: new Set(), critico: true, usuario: lsGet('gp_usuario') || '',
   primeiraRolagem: true, pendente: false, byId: new Map(),
+  baseline: lsGet('gp_base') !== '0', arrastar: lsGet('gp_arr') === '1',
 };
 
 // ------------------------------------------------------------------ API / toasts
@@ -142,7 +144,13 @@ function barraFiltros(extra = '') {
     ${temFiltro() ? '<button class="btn sm" id="limpar">Limpar</button>' : ''}
     <span class="spacer"></span>${extra}</div>`;
 }
+function filtrosCelular() {
+  const f = $('#filtros'); if (!f || $('#btn-filtros')) return;
+  const b = document.createElement('button'); b.className = 'btn' + (temFiltro() ? ' on' : ''); b.id = 'btn-filtros'; b.textContent = '☰ Filtros';
+  b.onclick = () => f.classList.toggle('fx-open'); f.prepend(b);
+}
 function ligarFiltros() {
+  filtrosCelular();
   $$('#filtros [data-f]').forEach(el => {
     el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => {
       S.filtros[el.dataset.f] = el.value;
@@ -247,8 +255,22 @@ function renderGantt() {
     if (a && a < ini) ini = a;
     if (b && b > fim) fim = b;
   });
+  const temBase = rows.some(r => r.tipo === 't' && r.t.base_inicio);
+  const verBase = S.baseline && temBase;
+  if (verBase) rows.forEach(r => { if (r.tipo === 't' && r.t.base_inicio) { if (r.t.base_inicio < ini) ini = r.t.base_inicio; if (r.t.base_fim > fim) fim = r.t.base_fim; } });
   ini = segunda(somaDias(ini, -4)); fim = somaDias(fim, 24);
-  const LW = document.documentElement.clientWidth < 640 ? 190 : 340;   // coluna de nomes: mais estreita no celular
+  // tabela à esquerda, como no MS Project: mais colunas conforme a largura da tela (celular em pé = só o nome)
+  const largura = document.documentElement.clientWidth;
+  const modo = largura >= 1100 ? 'full' : largura >= 720 ? 'mid' : 'min';
+  const todas = {
+    dur: ['Dur.', 46, t => t.marco ? '◆' : t.duracao + 'd'], ini: ['Início', 66, t => br(t.data_inicio)], fim: ['Término', 66, t => br(t.data_fim)],
+    pct: ['%', 38, t => t.percentual + '%'], rec: ['Recursos', 120, t => t.alocacoes.length ? t.alocacoes.map(x => x.nome).join(', ') : (t.responsavel || '')],
+    var: ['Var.', 46, t => t.var_fim === null || t.var_fim === undefined ? '' : (t.var_fim > 0 ? `<b style="color:var(--st-atrasado)">+${t.var_fim}d</b>` : t.var_fim < 0 ? `<b style="color:var(--st-concluido)">${t.var_fim}d</b>` : '0')],
+  };
+  const quais = { full: ['dur', 'ini', 'fim', 'pct', 'rec'], mid: ['dur', 'fim', 'pct'], min: [] }[modo].concat(verBase && modo !== 'min' ? ['var'] : []);
+  const cols = quais.map(k => todas[k]);
+  const nomeW = modo === 'full' ? 250 : modo === 'mid' ? 200 : (largura < 640 ? 170 : 220);
+  const LW = nomeW + cols.reduce((s, c) => s + c[1], 0);
   const nDias = diasEntre(ini, fim) + 1, W = Math.max(Math.ceil(nDias * Z) + 240, document.documentElement.clientWidth - 32 - LW), H = Math.max(1, rows.length) * ROW;
   const x = iso => diasEntre(ini, iso) * Z;
 
@@ -294,6 +316,10 @@ function renderGantt() {
       return;
     }
     const t = r.t, yc = y + ROW / 2;
+    if (verBase && t.base_inicio && !t.marco) {
+      const xb = x(t.base_inicio), wb = Math.max(4, (diasEntre(t.base_inicio, t.base_fim) + 1) * Z);
+      g += `<rect class="base-bar" x="${xb}" y="${y + ROW - 7}" width="${wb}" height="4" rx="2"><title>Linha de base: ${brLongo(t.base_inicio)} → ${brLongo(t.base_fim)}</title></rect>`;
+    }
     const tip = `${t.wbs} ${t.nome}\n${brLongo(t.data_inicio)} → ${brLongo(t.data_fim)} (${t.duracao} dias úteis${t.horas ? ' · ' + t.horas + ' h' : ''})\n${t.percentual}% · ${ST_TXT[t.status]}${t.responsavel ? '\nResp.: ' + t.responsavel : ''}\nFolga: ${t.folga ?? '—'} dia(s)${t.critica ? ' — CAMINHO CRÍTICO' : ''}`;
     const crit = S.critico && t.critica ? ' crit' : '';
     if (t.resumo) {
@@ -341,26 +367,36 @@ function renderGantt() {
     ? `<div class="g-lrow res" data-proj="${r.p.id}" title="Editar projeto"><span class="n">▣ ${esc(r.p.nome)}</span>${pillStatus(r.p.status)}</div>`
     : `<div class="g-lrow ${r.t.resumo ? 'res' : ''}" data-id="${r.t.id}" style="padding-left:${8 + r.t.nivel * 16}px">
         ${r.t.resumo ? `<span class="caret" data-caret="${r.t.id}">${S.colapsados.has(r.t.id) ? '▸' : '▾'}</span>` : '<span style="width:16px"></span>'}
-        <span class="w">${r.t.wbs}</span><span class="n" title="${esc(r.t.nome)}">${r.t.marco ? '◆ ' : ''}${esc(r.t.nome)}</span>${r.t.sobrecarga ? '<span title="Recurso sobrecarregado">⚠</span>' : ''}${S.critico && r.t.critica ? '<span class="crit-tag" title="Caminho crítico">CR</span>' : ''}</div>`).join('');
+        <span class="w">${r.t.wbs}</span><span class="n" title="${esc(r.t.nome)}">${r.t.marco ? '◆ ' : ''}${esc(r.t.nome)}</span>${r.t.sobrecarga ? '<span title="Recurso sobrecarregado">⚠</span>' : ''}${S.critico && r.t.critica ? '<span class="crit-tag" title="Caminho crítico">CR</span>' : ''}${cols.map(c => `<span class="c" style="width:${c[1]}px">${c[2](r.t)}</span>`).join('')}</div>`).join('');
 
   $('#main').innerHTML = barraFiltros(`
       <div class="seg" id="zoom">${['dia', 'semana', 'mes'].map(z => `<button data-z="${z}" class="${S.zoom === z ? 'on' : ''}">${{ dia: 'Dia', semana: 'Semana', mes: 'Mês' }[z]}</button>`).join('')}</div>
       <button class="btn ${S.critico ? 'on' : ''}" id="tg-crit" title="Destacar o caminho crítico">Caminho crítico</button>
+      <button class="btn ${verBase ? 'on' : ''}" id="tg-base" title="${temBase ? 'Mostrar/ocultar a linha de base (barra cinza)' : 'Ainda não há linha de base. Selecione um projeto e use “Salvar linha de base”.'}">Linha de base</button>
+      ${S.filtros.projeto ? '<button class="btn" id="salvar-base" title="Congela as datas atuais como o planejado original, para comparar com o realizado">📌 Salvar base</button>' : ''}
+      ${S.filtros.projeto && temBase ? '<button class="btn" id="limpar-base">Limpar base</button>' : ''}
+      ${window.matchMedia('(pointer:coarse)').matches ? `<button class="btn ${S.arrastar ? 'on' : ''}" id="tg-arr" title="Liga o arrasto das barras com o dedo (desligado, o dedo rola o gráfico)">✋ Mover</button>` : ''}
       ${S.filtros.projeto ? '<button class="btn" id="compactar" title="Puxa as tarefas com predecessoras para o mais cedo possível">Compactar (ASAP)</button>' : ''}
       <button class="btn" id="hoje-btn">Hoje</button>${acaoBotoes(['marco', 'tarefa', 'proj'])}`) + `
     <div class="g-scroll" style="--left-w:${LW}px;--tl-w:${W}px"><div class="g-grid">
-      <div class="g-corner">Tarefa</div>
+      <div class="g-corner"><span style="flex:1;padding-left:8px">Tarefa</span>${cols.map(c => `<span class="c" style="width:${c[1]}px">${c[0]}</span>`).join('')}</div>
       <div class="g-head" style="width:${W}px"><div style="position:relative;width:${W}px;height:46px">${head}</div></div>
       <div class="g-left">${left || ''}</div>
-      <svg class="g-svg" id="svg" width="${W}" height="${H}">${sombras}<path d="${linhasH}" stroke="var(--line-soft)" fill="none"/>${hojeSvg}${deps}${g}
+      <svg class="g-svg ${(!window.matchMedia('(pointer:coarse)').matches || S.arrastar) ? 'drag-on' : ''}" id="svg" width="${W}" height="${H}">${sombras}<path d="${linhasH}" stroke="var(--line-soft)" fill="none"/>${hojeSvg}${deps}${g}
         <text class="today-tag" x="${xh + 4}" y="11">hoje</text></svg>
     </div></div>
     <div class="legend"><span><i style="background:var(--st-concluido)"></i>Concluído</span><span><i style="background:var(--st-andamento)"></i>Em andamento</span><span><i style="background:var(--st-atrasado)"></i>Atrasado</span><span><i style="background:var(--st-planejado)"></i>Planejado</span>
-      <span><i style="border:2.5px solid var(--crit);background:none"></i>Caminho crítico</span><span>◆ Marco</span><span><i style="background:var(--st-atrasado);width:3px"></i>Fim previsto do projeto</span>
+      <span><i style="border:2.5px solid var(--crit);background:none"></i>Caminho crítico</span><span>◆ Marco</span><span><i style="background:var(--st-atrasado);width:3px"></i>Fim previsto do projeto</span>${verBase ? '<span><i style="background:var(--base);height:5px;margin-top:4px"></i>Linha de base</span>' : ''}
       <span class="muted">Arraste a barra para mover · borda direita para mudar a duração · a linha tracejada é hoje</span></div>`;
   ligarFiltros(); ligarAcoes();
   $$('#zoom button').forEach(b => b.onclick = () => { S.zoom = b.dataset.z; lsSet('gp_zoom', S.zoom); S.primeiraRolagem = true; render(); });
   $('#tg-crit').onclick = () => { S.critico = !S.critico; render(); };
+  $('#tg-base').onclick = () => { if (!temBase) return toast('Ainda não há linha de base. Selecione um projeto e toque em “Salvar base”.', true); S.baseline = !S.baseline; lsSet('gp_base', S.baseline ? '1' : '0'); render(); };
+  $('#tg-arr')?.addEventListener('click', () => { S.arrastar = !S.arrastar; lsSet('gp_arr', S.arrastar ? '1' : '0'); render(); });
+  $('#salvar-base')?.addEventListener('click', () => confirm(temBase ? 'Substituir a linha de base atual pelas datas de hoje?' : 'Salvar as datas atuais como linha de base (planejado original)?') &&
+    tentar(async () => { const r = await api('POST', `/api/projetos/${S.filtros.projeto}/baseline`); S.baseline = true; lsSet('gp_base', '1'); await carregar(); toast(`Linha de base salva (${r.tarefas} tarefas).`); }));
+  $('#limpar-base')?.addEventListener('click', () => confirm('Remover a linha de base deste projeto?') &&
+    tentar(async () => { await api('DELETE', `/api/projetos/${S.filtros.projeto}/baseline`); await carregar(); toast('Linha de base removida.'); }));
   $('#compactar')?.addEventListener('click', () => confirm('Puxar as tarefas com predecessoras para o mais cedo possível? (Tarefas sem predecessoras não mudam.)') &&
     tentar(async () => { const r = await api('POST', `/api/projetos/${S.filtros.projeto}/compactar`); toast(`${r.afetadas.length} tarefa(s) reagendada(s).`); await carregar(); }));
   const sc = $('.g-scroll');
@@ -418,7 +454,7 @@ const predTxt = t => t.predecessoras.map(p => (S.byId.get(p.predecessora_id)?.wb
 
 function renderLista() {
   const rows = linhas();
-  const th = ['EDT', 'Tarefa', 'Início', 'Fim', 'Dur.', '%', 'Responsável', 'Prioridade', 'Status', 'Predecessoras', ''];
+  const th = ['EDT', 'Tarefa', 'Início', 'Fim', 'Dur.', '%', 'Horas (real/prev.)', 'Var. fim', 'Responsável', 'Prioridade', 'Status', 'Predecessoras', ''];
   const body = rows.map(r => {
     if (r.tipo === 'proj') return `<tr class="res"><td colspan="${th.length}"><b>▣ ${esc(r.p.nome)}</b> <span class="muted small">${esc(r.p.cliente || '')} · ${r.p.progresso}% · ${pillStatus(r.p.status).replace('pill', 'pill')}</span>
       <button class="btn sm ghost" data-editproj="${r.p.id}">editar</button> <button class="btn sm ghost" data-novatarefa="${r.p.id}">+ tarefa</button></td></tr>`;
@@ -430,6 +466,7 @@ function renderLista() {
         ${t.critica && S.critico ? '<span class="crit-tag" title="Caminho crítico (folga 0)"> CR</span>' : ''}${t.sobrecarga ? ' <span title="Recurso sobrecarregado">⚠</span>' : ''}</td>
       ${lock ? `<td>${br(t.data_inicio)}</td><td>${br(t.data_fim)}</td><td class="num">${t.duracao}</td><td class="num">${t.percentual}%</td>`
         : ed('data_inicio', br(t.data_inicio)) + (t.marco ? `<td>—</td><td class="num">marco</td>` : ed('data_fim', br(t.data_fim)) + ed('duracao', t.duracao, 'num')) + ed('percentual', t.percentual + '%', 'num')}
+      <td class="num small" title="Horas apontadas / horas previstas pela jornada">${t.horas_realizadas || 0}/${t.horas ?? 0} h</td><td class="num small">${t.var_fim === null || t.var_fim === undefined ? '—' : (t.var_fim > 0 ? `<b style="color:var(--st-atrasado)">+${t.var_fim}d</b>` : t.var_fim < 0 ? `<b style="color:var(--st-concluido)">${t.var_fim}d</b>` : '0')}</td>
       ${ed('responsavel', esc(t.responsavel || '—'))}${ed('prioridade', `<span class="prio-${t.prioridade}">${PRIO_TXT[t.prioridade]}</span>`)}
       <td class="${lock ? '' : 'ed'}" data-id="${t.id}" data-campo="status">${pillStatus(t.status)}${t.atraso_dias ? ` <span class="small muted">${t.atraso_dias}d</span>` : ''}</td>
       <td class="muted small">${esc(predTxt(t))}</td>
@@ -547,7 +584,7 @@ function htmlAgenda() {
 
 function renderRecursos() {
   const cargaPor = Object.fromEntries(S.rec.carga.map(c => [c.nome, c]));
-  $('#main').innerHTML = htmlAgenda() + `<div class="grid cols-2">
+  $('#main').innerHTML = htmlAgenda() + `<div class="card" id="card-horas"><h3>Horas apontadas — últimos 30 dias</h3><div class="small muted">carregando…</div></div><div class="grid cols-2">
     <div class="card"><h3>Recursos (pessoas, equipes e equipamentos)</h3>
       <table class="hist-table"><thead><tr><th>Nome</th><th>Capacidade %</th><th>Tarefas</th><th>Pico</th><th>Sobrecarga</th><th></th></tr></thead><tbody>
       ${S.rec.recursos.map(r => { const c = cargaPor[r.nome]; return `<tr><td><b>${esc(r.nome)}</b> <span class="muted small">${r.tipo}</span></td>
@@ -586,6 +623,14 @@ function renderRecursos() {
     await api('PUT', '/api/calendario/horas', { horas });
     await carregar(); toast('Jornada salva. Cronogramas recalculados.');
   });
+  api('GET', `/api/apontamentos?desde=${somaDias(S.dados.hoje, -30)}`).then(ap => {
+    const el = $('#card-horas'); if (!el) return;
+    const por = {}; ap.forEach(x => { const k = x.recurso || '(sem nome)'; por[k] = (por[k] || 0) + x.horas; });
+    const tot = Object.values(por).reduce((s, v) => s + v, 0);
+    el.innerHTML = `<h3>Horas apontadas — últimos 30 dias</h3>` + (ap.length
+      ? `<table class="hist-table"><thead><tr><th>Quem</th><th>Horas</th></tr></thead><tbody>${Object.entries(por).sort((x, y) => y[1] - x[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${Math.round(v * 100) / 100}</td></tr>`).join('')}<tr><td><b>Total</b></td><td class="num"><b>${Math.round(tot * 100) / 100}</b></td></tr></tbody></table>`
+      : '<div class="small muted">Nenhuma hora apontada. Abra uma tarefa → aba Horas para apontar.</div>');
+  }).catch(() => {});
   $$('[data-delrec]').forEach(b => b.onclick = () => confirm('Excluir este recurso e suas alocações?') && tentar(async () => { await api('DELETE', `/api/recursos/${b.dataset.delrec}`); await carregar(); }));
   $$('[data-cap]').forEach(i => i.onchange = () => tentar(async () => { await api('PATCH', `/api/recursos/${i.dataset.cap}`, { capacidade: +i.value }); await carregar(); }));
 }
@@ -695,7 +740,7 @@ function abrirTarefa(id, novo = {}) {
   const opts = (obj, sel) => Object.entries(obj).map(([k, v]) => `<option value="${k}"${k === sel ? ' selected' : ''}>${v}</option>`).join('');
   const m = abrirModal(`<h2>${t ? `Tarefa ${t.wbs}` : (novo.marco ? 'Novo marco' : pai ? `Nova subtarefa de “${esc(pai.nome)}”` : 'Nova tarefa')}
       <span class="small muted"> · ${esc(projeto(pid)?.nome || '')}</span></h2>
-    ${t ? `<div class="seg" style="margin-bottom:10px"><button class="on" data-tab="det">Detalhes</button><button data-tab="hist">Histórico</button></div>` : ''}
+    ${t ? `<div class="seg" style="margin-bottom:10px"><button class="on" data-tab="det">Detalhes</button>${t.resumo || t.marco ? '' : '<button data-tab="horas">Horas</button>'}<button data-tab="hist">Histórico</button></div>` : ''}
     <div id="tab-det"><form id="f-tar" class="form">
       <div class="field w6"><label>Nome *</label><input name="nome" required value="${esc(v0.nome)}" autofocus></div>
       <div class="field"><label>Início</label><input type="date" name="inicio" value="${v0.data_inicio}" ${lock ? 'disabled' : ''}></div>
@@ -713,7 +758,7 @@ function abrirTarefa(id, novo = {}) {
         ${lock ? '' : '<button type="button" class="btn sm" id="add-aloc">+ recurso</button>'}</div>
       <div class="field w6 modal-foot" style="flex-direction:row"><button class="btn primary">Salvar</button><button type="button" class="btn" id="cancelar">Cancelar</button><span class="spacer"></span>
         ${t ? `<span class="small muted">Horas previstas: ${t.horas ?? '—'} h · Folga: ${t.folga ?? '—'} dia(s) útil(eis)${t.critica ? ' · <b style="color:var(--crit)">caminho crítico</b>' : ''}</span> <button type="button" class="btn danger" id="excluir">Excluir</button>` : ''}</div>
-    </form></div><div id="tab-hist" class="hidden"></div>`);
+    </form></div><div id="tab-horas" class="hidden"></div><div id="tab-hist" class="hidden"></div>`);
 
   const f = $('#f-tar', m);
   let ultimo = 'dur';
@@ -776,12 +821,34 @@ function abrirTarefa(id, novo = {}) {
     $$('[data-tab]', m).forEach(x => x.classList.toggle('on', x === b));
     $('#tab-det', m).classList.toggle('hidden', b.dataset.tab !== 'det');
     const h = $('#tab-hist', m); h.classList.toggle('hidden', b.dataset.tab !== 'hist');
+    $('#tab-horas', m).classList.toggle('hidden', b.dataset.tab !== 'horas');
+    if (b.dataset.tab === 'horas') abaHoras(t, $('#tab-horas', m));
     if (b.dataset.tab === 'hist') {
       const lista = await api('GET', `/api/tarefas/${id}/historico`);
       h.innerHTML = `<table class="hist-table"><thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th>De</th><th>Para</th></tr></thead><tbody>${lista.map(x =>
         `<tr><td class="num">${esc(x.quando.slice(0, 16))}</td><td>${esc(x.usuario)}</td><td>${CAMPO_TXT[x.campo] || esc(x.campo)}</td><td class="muted">${esc(fmtHist(x.campo, x.valor_antigo))}</td><td>${esc(fmtHist(x.campo, x.valor_novo))}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Sem histórico.</td></tr>'}</tbody></table>`;
     }
   });
+}
+
+/** Aba "Horas" da tarefa: apontamento do que foi realmente trabalhado, por dia e por pessoa/equipe. */
+async function abaHoras(t, el) {
+  const lista = await api('GET', `/api/apontamentos?tarefa_id=${t.id}`);
+  const total = lista.reduce((s, x) => s + x.horas, 0), prev = t.horas || 0;
+  const pct = prev ? Math.round(total / prev * 100) : 0;
+  el.innerHTML = `<p class="small">Previstas: <b>${prev} h</b> · Apontadas: <b>${Math.round(total * 100) / 100} h</b> ${prev ? `(<span style="color:${total > prev ? 'var(--st-atrasado)' : 'var(--st-concluido)'}">${pct}% do previsto</span>)` : ''}</p>
+    <form id="f-apont" class="filters"><input type="date" name="data" value="${S.dados.hoje}" required>
+      <input type="number" name="horas" min="0.25" max="24" step="0.25" placeholder="horas" required style="width:84px">
+      <select name="recurso"><option value="">(quem?)</option>${S.dados.recursos.map(r => `<option>${esc(r.nome)}</option>`).join('')}</select>
+      <input name="nota" placeholder="o que foi feito (opcional)" style="flex:1;min-width:140px"><button class="btn primary">Apontar</button></form>
+    <table class="hist-table"><thead><tr><th>Dia</th><th>Horas</th><th>Quem</th><th>Nota</th><th></th></tr></thead><tbody>${lista.map(x =>
+      `<tr><td class="num">${br(x.data)}</td><td class="num">${x.horas}</td><td>${esc(x.recurso || '—')}</td><td class="muted">${esc(x.nota || '')}</td><td><button class="icon-btn" data-delap="${x.id}" title="Remover">✕</button></td></tr>`).join('')
+      || '<tr><td colspan="5" class="empty">Nenhuma hora apontada ainda.</td></tr>'}</tbody></table>`;
+  $('#f-apont', el).onsubmit = e => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+    tentar(async () => { await api('POST', `/api/tarefas/${t.id}/apontamentos`, { data: f.data, horas: Number(f.horas), recurso: f.recurso, nota: f.nota }); await carregar(); abaHoras(S.byId.get(t.id) || t, el); toast('Horas apontadas.'); });
+  };
+  $$('[data-delap]', el).forEach(b => b.onclick = () => tentar(async () => { await api('DELETE', `/api/apontamentos/${b.dataset.delap}`); await carregar(); abaHoras(S.byId.get(t.id) || t, el); }));
 }
 
 // ------------------------------------------------------------------ alertas, exportação, navegação
