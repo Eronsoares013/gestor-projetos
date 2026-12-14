@@ -1,0 +1,16 @@
+{
+  "name": "gestor-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Motor offline (JS + sql.js) do Gestor de Projetos para o app Android (Capacitor)",
+  "scripts": {
+    "build": "node build_www.mjs",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/cli": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
+    "sql.js": "^1.10.3"
+  }
+}
