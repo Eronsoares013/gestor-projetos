@@ -92,6 +92,7 @@
     MoverIn: { direcao: { t: ['lit', 'cima', 'baixo', 'recuar', 'avancar'], req: true, nulo: false } },
     RecursoIn: { nome: { t: 'str' }, tipo: { t: ['lit', 'pessoa', 'equipe', 'equipamento'] }, capacidade: { t: 'int' } },
     SemanaIn: { dias: { t: { lista: 'int' }, req: true, nulo: false } },
+    ApontamentoIn: { data: { t: 'str' }, horas: { t: 'num' , req: true, nulo: false }, recurso: { t: 'str' }, nota: { t: 'str' } },
     DuplicarIn: { nome: { t: 'str' }, data_inicio: { t: 'str' } },
     HorasIn: { horas: { t: { lista: 'num' }, req: true, nulo: false } },
     ExcecaoIn: { data: { t: 'str', req: true, nulo: false }, util: { t: 'bool', req: true, nulo: false }, descricao: { t: 'str', nulo: false } },
@@ -149,6 +150,12 @@
   };
 
   rota('GET', '/api/projetos', {}, (c) => S.ganttData(c.conn).projetos);
+  rota('POST', '/api/projetos/{pid}/baseline', { ints: ['pid'], escrita: true, status: 201 }, (c) => S.salvarBaseline(c.conn, c.p.pid, c.usuario));
+  rota('DELETE', '/api/projetos/{pid}/baseline', { ints: ['pid'], escrita: true }, (c) => S.limparBaseline(c.conn, c.p.pid, c.usuario));
+  rota('GET', '/api/apontamentos', { query: { tarefa_id: { t: 'int', padrao: null }, projeto_id: { t: 'int', padrao: null }, desde: { t: 'str', padrao: null } } },
+    (c) => S.listarApontamentos(c.conn, c.q.tarefa_id, c.q.projeto_id, c.q.desde));
+  rota('POST', '/api/tarefas/{tid}/apontamentos', { ints: ['tid'], body: 'ApontamentoIn', escrita: true, status: 201 }, (c) => S.registrarApontamento(c.conn, c.p.tid, c.dados, c.usuario));
+  rota('DELETE', '/api/apontamentos/{aid}', { ints: ['aid'], escrita: true }, (c) => { S.excluirApontamento(c.conn, c.p.aid, c.usuario); return { ok: true }; });
   rota('POST', '/api/projetos/{pid}/duplicar', { ints: ['pid'], body: 'DuplicarIn', escrita: true, status: 201 }, (c) => S.duplicarProjeto(c.conn, c.p.pid, c.dados, c.usuario));
   rota('POST', '/api/projetos', { body: 'ProjetoIn', escrita: true, status: 201 }, (c) => S.criarProjeto(c.conn, c.dados, c.usuario));
   rota('PATCH', '/api/projetos/{pid}', { ints: ['pid'], body: 'ProjetoIn', escrita: true }, (c) => S.atualizarProjeto(c.conn, c.p.pid, c.dados, c.usuario));
@@ -390,7 +397,7 @@
       const tabelas = {};
       for (const t of TABELAS) {
         if (t === 'config') continue;
-        tabelas[t] = conn.all('SELECT * FROM ' + t + ' ORDER BY ' + (t === 'calendario_excecoes' ? 'data' : 'id'));
+        tabelas[t] = conn.all('SELECT * FROM ' + t + ' ORDER BY ' + ({ calendario_excecoes: 'data', baselines: 'tarefa_id' }[t] || 'id'));
       }
       tabelas.config = conn.all("SELECT chave, valor FROM config WHERE chave IN ('dias_semana','horas_semana') ORDER BY chave").map((c) => ({ chave: c.chave, valor: c.valor }));
       return { formato: 1, tabelas };
@@ -404,9 +411,9 @@
       conn.begin();
       try {
         conn.db.exec('PRAGMA defer_foreign_keys = ON');
-        for (const t of ['alocacoes', 'dependencias', 'historico', 'tarefas', 'recursos', 'projetos', 'calendario_excecoes', 'config']) conn.run('DELETE FROM ' + t);
-        conn.run("DELETE FROM sqlite_sequence WHERE name IN ('alocacoes','dependencias','historico','tarefas','recursos','projetos')");
-        for (const t of ['projetos', 'recursos', 'tarefas', 'dependencias', 'alocacoes', 'historico', 'calendario_excecoes']) {
+        for (const t of ['apontamentos', 'baselines', 'alocacoes', 'dependencias', 'historico', 'tarefas', 'recursos', 'projetos', 'calendario_excecoes', 'config']) conn.run('DELETE FROM ' + t);
+        conn.run("DELETE FROM sqlite_sequence WHERE name IN ('apontamentos','alocacoes','dependencias','historico','tarefas','recursos','projetos')");
+        for (const t of ['projetos', 'recursos', 'tarefas', 'dependencias', 'alocacoes', 'historico', 'calendario_excecoes', 'baselines', 'apontamentos']) {
           const colunas = conn.all('PRAGMA table_info(' + t + ')').map((c) => c.name);
           for (const linha of (T[t] || [])) {
             const ks = colunas.filter((c) => linha[c] !== undefined);

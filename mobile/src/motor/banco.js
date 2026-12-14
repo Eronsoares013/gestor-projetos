@@ -74,13 +74,31 @@ CREATE TABLE IF NOT EXISTS calendario_excecoes (
     util INTEGER NOT NULL,                       -- 0 = folga/feriado, 1 = dia trabalhado
     descricao TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS baselines (
+    tarefa_id INTEGER PRIMARY KEY REFERENCES tarefas(id) ON DELETE CASCADE,
+    projeto_id INTEGER NOT NULL REFERENCES projetos(id) ON DELETE CASCADE,
+    inicio TEXT NOT NULL,
+    fim TEXT NOT NULL,
+    duracao INTEGER NOT NULL,
+    salvo_em TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS apontamentos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tarefa_id INTEGER NOT NULL REFERENCES tarefas(id) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    horas REAL NOT NULL,
+    recurso TEXT DEFAULT '',
+    nota TEXT DEFAULT '',
+    criado_em TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS ix_apont_tarefa ON apontamentos(tarefa_id, data);
 CREATE TABLE IF NOT EXISTS config (
     chave TEXT PRIMARY KEY,
     valor TEXT NOT NULL
 );
 `;
 
-  const TABELAS = ['projetos', 'tarefas', 'dependencias', 'recursos', 'alocacoes', 'historico', 'calendario_excecoes', 'config'];
+  const TABELAS = ['projetos', 'tarefas', 'dependencias', 'recursos', 'alocacoes', 'historico', 'calendario_excecoes', 'baselines', 'apontamentos', 'config'];
 
   const norm = (args) => (args || []).map((a) => (a === undefined ? null : typeof a === 'boolean' ? (a ? 1 : 0) : a));
 

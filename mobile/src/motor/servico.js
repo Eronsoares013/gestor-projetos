@@ -409,6 +409,53 @@
 
   const atualizarProgresso = (conn, tid, percentual, usuario = 'sistema') => atualizarTarefa(conn, tid, { percentual }, usuario);
 
+  // ---------------------------------------------------------------- linha de base e apontamentos
+  function salvarBaseline(conn, pid, usuario = 'sistema') {
+    _projeto(conn, pid);
+    conn.run('DELETE FROM baselines WHERE projeto_id=?', [pid]);
+    conn.run('INSERT INTO baselines (tarefa_id, projeto_id, inicio, fim, duracao) SELECT id, projeto_id, data_inicio, data_fim, duracao FROM tarefas WHERE projeto_id=?', [pid]);
+    const n = conn.get('SELECT COUNT(*) n FROM baselines WHERE projeto_id=?', [pid]).n;
+    publicar(conn, 'recalculo', { projeto_id: pid, usuario, afetadas: [] });
+    return { tarefas: n };
+  }
+  function limparBaseline(conn, pid, usuario = 'sistema') {
+    _projeto(conn, pid);
+    conn.run('DELETE FROM baselines WHERE projeto_id=?', [pid]);
+    publicar(conn, 'recalculo', { projeto_id: pid, usuario, afetadas: [] });
+    return { ok: true };
+  }
+  function registrarApontamento(conn, tid, dados, usuario = 'sistema') {
+    const t = _tarefa(conn, tid);
+    if (t.resumo || t.marco) throw new ErroNegocio('Aponte horas em uma tarefa (não em resumo ou marco).');
+    let d = _d(dados.data);
+    if (d === null) d = hojePadrao(conn);
+    const n = _num(dados.horas);
+    if (!Number.isFinite(n)) throw new ErroNegocio('Informe as horas trabalhadas.');
+    const h = Math.round(n * 100) / 100;
+    if (!(h > 0 && h <= 24)) throw new ErroNegocio('As horas devem estar entre 0 e 24.');
+    const { lastId } = conn.run('INSERT INTO apontamentos (tarefa_id, data, horas, recurso, nota) VALUES (?,?,?,?,?)',
+      [tid, iso(d), h, strip(ou(dados.recurso, '')), strip(ou(dados.nota, ''))]);
+    _hist(conn, t, usuario, 'horas_apontadas', null, h + ' h em ' + iso(d));
+    publicar(conn, 'recalculo', { projeto_id: t.projeto_id, usuario, afetadas: [] });
+    return { id: lastId };
+  }
+  function excluirApontamento(conn, aid, usuario = 'sistema') {
+    const a = conn.get('SELECT * FROM apontamentos WHERE id=?', [aid]);
+    if (!a) throw new ErroNegocio('Apontamento não encontrado.', 404);
+    const t = _tarefa(conn, a.tarefa_id);
+    conn.run('DELETE FROM apontamentos WHERE id=?', [aid]);
+    _hist(conn, t, usuario, 'horas_removidas', a.horas + ' h em ' + a.data, null);
+    publicar(conn, 'recalculo', { projeto_id: t.projeto_id, usuario, afetadas: [] });
+  }
+  function listarApontamentos(conn, tarefaId = null, projetoId = null, desde = null) {
+    const where = [], args = [];
+    if (verdade(tarefaId)) { where.push('a.tarefa_id=?'); args.push(tarefaId); }
+    if (verdade(projetoId)) { where.push('t.projeto_id=?'); args.push(projetoId); }
+    if (verdade(desde)) { where.push('a.data>=?'); args.push(desde); }
+    return conn.all('SELECT a.id, a.tarefa_id, t.nome AS tarefa, t.projeto_id, a.data, a.horas, a.recurso, a.nota FROM apontamentos a JOIN tarefas t ON t.id=a.tarefa_id'
+      + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY a.data DESC, a.id DESC', args);
+  }
+
   function excluirTarefa(conn, tid, usuario = 'sistema') {
     const t = _tarefa(conn, tid);
     _hist(conn, t, usuario, 'excluida', t.nome, null);
@@ -729,6 +776,10 @@
     }
     const sobre = _carga(conn).tarefas_sobrecarregadas;
     const calH = calendario(conn), horasH = horasSemana(conn);
+    const base = new Map(conn.all('SELECT * FROM baselines').map((b) => [b.tarefa_id, b]));
+    const real = new Map(conn.all('SELECT tarefa_id, SUM(horas) h FROM apontamentos GROUP BY tarefa_id').map((a) => [a.tarefa_id, a.h]));
+    const varDias = (atual, antes) => calH.indiceAnterior(diaNum(atual)) - calH.indiceAnterior(diaNum(antes));
+    const r2 = (v) => Math.round(v * 100) / 100;
 
     const filhos = new Map();
     const ch = (p, pai) => p + '|' + (pai === null ? '' : pai);
@@ -742,6 +793,10 @@
           predecessoras: deps.get(r.id) || [], alocacoes: aloc.get(r.id) || [], sobrecarga: sobre.has(r.id),
           status_base: r.status,
         });
+        const bl = base.get(r.id);
+        d.base_inicio = bl ? bl.inicio : null; d.base_fim = bl ? bl.fim : null;
+        d.var_inicio = bl ? varDias(r.data_inicio, bl.inicio) : null;
+        d.var_fim = bl ? varDias(r.data_fim, bl.fim) : null;
         saida.push(d);
         const idx = saida.length - 1;
         visitar(pj, r.id, nivel + 1, wbs + '.');
@@ -750,7 +805,9 @@
           d.status = _statusResumo(d.percentual, sub.map((x) => x.status));
           d.atraso_dias = 0;
           d.horas = Math.round(sub.reduce((a, x) => a + x.horas, 0) * 100) / 100;
+          d.horas_realizadas = r2(sub.reduce((a, x) => a + x.horas_realizadas, 0));
         } else {
+          d.horas_realizadas = r2(real.get(r.id) || 0);
           d.horas = r.marco ? 0 : horasEntre(calH, horasH, diaNum(r.data_inicio), diaNum(r.data_fim));
           d.status = _statusEfetivo(r.status, r.percentual, r.data_fim, hoje);
           d.atraso_dias = d.status === 'atrasado' ? hoje - diaNum(r.data_fim) : 0;
@@ -958,7 +1015,7 @@
     criarProjeto, duplicarProjeto, atualizarProjeto, excluirProjeto, recalcular, calcularCaminhoCritico, compactarProjeto,
     criarTarefa, atualizarTarefa, atualizarProgresso, excluirTarefa, moverTarefa,
     definirPredecessoras, definirAlocacoes, criarRecurso, atualizarRecurso, excluirRecurso, listarRecursos,
-    obterCalendario, definirDiasSemana, definirHorasSemana, horasSemana, definirExcecao, removerExcecao,
+    salvarBaseline, limparBaseline, registrarApontamento, excluirApontamento, listarApontamentos, obterCalendario, definirDiasSemana, definirHorasSemana, horasSemana, definirExcecao, removerExcecao,
     agendaRecursos, cargaTrabalho, listarTarefas, verificarAtrasos, ganttData, dashboard,
     historico, historicoCompleto, nivelarRecursos,
   };
