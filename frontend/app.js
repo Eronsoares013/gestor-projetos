@@ -294,7 +294,7 @@ function renderGantt() {
       return;
     }
     const t = r.t, yc = y + ROW / 2;
-    const tip = `${t.wbs} ${t.nome}\n${brLongo(t.data_inicio)} → ${brLongo(t.data_fim)} (${t.duracao} dias úteis)\n${t.percentual}% · ${ST_TXT[t.status]}${t.responsavel ? '\nResp.: ' + t.responsavel : ''}\nFolga: ${t.folga ?? '—'} dia(s)${t.critica ? ' — CAMINHO CRÍTICO' : ''}`;
+    const tip = `${t.wbs} ${t.nome}\n${brLongo(t.data_inicio)} → ${brLongo(t.data_fim)} (${t.duracao} dias úteis${t.horas ? ' · ' + t.horas + ' h' : ''})\n${t.percentual}% · ${ST_TXT[t.status]}${t.responsavel ? '\nResp.: ' + t.responsavel : ''}\nFolga: ${t.folga ?? '—'} dia(s)${t.critica ? ' — CAMINHO CRÍTICO' : ''}`;
     const crit = S.critico && t.critica ? ' crit' : '';
     if (t.resumo) {
       const x1 = x(t.data_inicio), x2 = x(t.data_fim) + Z;
@@ -562,8 +562,10 @@ function renderRecursos() {
         <input name="capacidade" type="number" min="1" max="1000" value="100" style="width:90px" title="Capacidade %"><button class="btn primary">Adicionar</button></form>
       <p class="small muted">Uma tarefa sem recursos alocados conta o <b>responsável</b> com 100%. Sobrecarga = soma das alocações em um dia útil acima da capacidade (ex.: equipe de 2 pessoas = 200%).</p></div>
     <div class="card"><h3>Calendário de trabalho</h3>
-      <div class="lbl">Dias da semana com trabalho</div>
-      <div class="filters" id="semana" style="margin:6px 0 14px">${['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'].map((n, i) => `<label class="btn sm" style="display:inline-flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" data-dia="${i}" ${S.dados.calendario.dias_semana.includes(i) ? 'checked' : ''}> ${n}</label>`).join('')}</div>
+      <div class="lbl">Jornada: horas de trabalho por dia da semana <span class="muted">(0 = sem trabalho)</span></div>
+      <div class="filters" id="semana" style="margin:6px 0 6px">${['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'].map((n, i) => `<label class="small" style="display:inline-flex;flex-direction:column;gap:3px;align-items:center">${n}<input type="number" min="0" max="24" step="0.5" data-dia="${i}" value="${(S.dados.calendario.horas_semana || [])[i] ?? (S.dados.calendario.dias_semana.includes(i) ? 8 : 0)}" style="width:62px;text-align:center"></label>`).join('')}
+        <button class="btn primary" id="salvar-horas" style="align-self:flex-end">Salvar jornada</button></div>
+      <p class="small muted" style="margin:0 0 14px">Total na semana: <b>${((S.dados.calendario.horas_semana || []).reduce((x, y) => x + y, 0))} h</b>. Ex.: escala 5x2 = Seg–Sex 8 h e Sáb/Dom 0; sábado parcial = Sáb 4 h; escala 6x1 = Seg–Sáb com horas e Dom 0. Cada tarefa mostra as horas previstas somando a jornada dos dias dela.</p>
       <div class="lbl">Exceções por data (valem mais que a semana)</div>
       <ul class="list-plain">${S.dados.calendario.excecoes.map(e => `<li style="cursor:default"><span>${brLongo(e.data)} <span class="pill ${e.util ? 'em_andamento' : 'planejado'}">${e.util ? 'Dia trabalhado' : 'Folga / feriado'}</span> <span class="muted">${esc(e.descricao)}</span></span><button class="icon-btn" data-delexc="${e.data}" title="Remover">✕</button></li>`).join('') || '<li class="empty" style="cursor:default">Nenhuma exceção. Vale só a semana acima.</li>'}</ul>
       <form id="f-exc" class="filters" style="margin-top:12px"><input name="data" type="date" required>
@@ -579,10 +581,11 @@ function renderRecursos() {
   $('#f-rec').onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); tentar(async () => { await api('POST', '/api/recursos', { nome: f.get('nome'), tipo: f.get('tipo'), capacidade: +f.get('capacidade') }); await carregar(); }); };
   $('#f-exc').onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); tentar(async () => { await api('POST', '/api/calendario/excecoes', { data: f.get('data'), util: f.get('util') === '1', descricao: f.get('descricao') }); await carregar(); toast('Cronogramas recalculados.'); }); };
   $$('[data-delexc]').forEach(b => b.onclick = () => tentar(async () => { await api('DELETE', `/api/calendario/excecoes/${b.dataset.delexc}`); await carregar(); toast('Cronogramas recalculados.'); }));
-  $$('#semana input').forEach(i => i.onchange = () => tentar(async () => {
-    await api('PUT', '/api/calendario/semana', { dias: $$('#semana input:checked').map(x => +x.dataset.dia) });
-    await carregar(); toast('Cronogramas recalculados.');
-  }));
+  $('#salvar-horas').onclick = () => tentar(async () => {
+    const horas = [0, 1, 2, 3, 4, 5, 6].map(i => Number($(`#semana input[data-dia="${i}"]`).value) || 0);
+    await api('PUT', '/api/calendario/horas', { horas });
+    await carregar(); toast('Jornada salva. Cronogramas recalculados.');
+  });
   $$('[data-delrec]').forEach(b => b.onclick = () => confirm('Excluir este recurso e suas alocações?') && tentar(async () => { await api('DELETE', `/api/recursos/${b.dataset.delrec}`); await carregar(); }));
   $$('[data-cap]').forEach(i => i.onchange = () => tentar(async () => { await api('PATCH', `/api/recursos/${i.dataset.cap}`, { capacidade: +i.value }); await carregar(); }));
 }
@@ -634,6 +637,24 @@ async function nivelarRecursos() {
   });
 }
 
+/** Copia um projeto como modelo (tarefas, dependências, recursos), com andamento zerado e nova data de início. */
+function duplicarProjeto(p) {
+  const m = abrirModal(`<h2>Duplicar projeto</h2><form id="f-dup" class="form">
+    <div class="field w6"><label>Nome da cópia *</label><input name="nome" required value="${esc(p.nome)} (cópia)"></div>
+    <div class="field"><label>Novo início</label><input type="date" name="data_inicio" value="${p.data_inicio || S.dados.hoje}"></div>
+    <div class="field w6 small muted">As datas das tarefas se deslocam junto, pelo calendário de trabalho. O andamento (%) volta a 0.</div>
+    <div class="field w6 modal-foot" style="flex-direction:row"><button class="btn primary">Duplicar</button><button type="button" class="btn" id="cancelar">Cancelar</button></div></form>`);
+  $('#cancelar', m).onclick = fecharModal;
+  $('#f-dup', m).onsubmit = e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    tentar(async () => {
+      const r = await api('POST', `/api/projetos/${p.id}/duplicar`, f);
+      S.filtros.projeto = String(r.id); fecharModal(); await carregar(); toast(`Projeto duplicado (${r.tarefas} tarefas).`);
+    });
+  };
+}
+
 function abrirProjeto(id) {
   const p = id ? projeto(id) : {};
   const m = abrirModal(`<h2>${id ? 'Editar projeto' : 'Novo projeto'}</h2><form id="f-proj" class="form">
@@ -644,8 +665,9 @@ function abrirProjeto(id) {
     <div class="field"><label>Data fim prevista</label><input type="date" name="data_fim_prevista" value="${p.data_fim_prevista || ''}"></div>
     ${id ? `<div class="field w6 small muted">Status atual: ${pillStatus(p.status)} — calculado pelas tarefas (atrasado se houver tarefa vencida ou se o fim calculado passar do previsto).${p.n_tarefas ? '' : ' Sem tarefas, vale o status manual abaixo.'}</div>
     ${p.n_tarefas ? '' : `<div class="field"><label>Status (manual)</label><select name="status">${Object.entries(ST_TXT).map(([k, v]) => `<option value="${k}"${p.status_manual === k ? ' selected' : ''}>${v}</option>`).join('')}</select></div>`}` : ''}
-    <div class="field w6 modal-foot" style="flex-direction:row"><button class="btn primary">Salvar</button><button type="button" class="btn" id="cancelar">Cancelar</button><span class="spacer"></span>${id ? '<button type="button" class="btn danger" id="excluir">Excluir projeto</button>' : ''}</div></form>`);
+    <div class="field w6 modal-foot" style="flex-direction:row"><button class="btn primary">Salvar</button><button type="button" class="btn" id="cancelar">Cancelar</button>${id ? '<button type="button" class="btn" id="duplicar" title="Cria uma cópia do projeto (tarefas, dependências e recursos) com o andamento zerado, para reaproveitar como modelo">⧉ Duplicar</button>' : ''}<span class="spacer"></span>${id ? '<button type="button" class="btn danger" id="excluir">Excluir projeto</button>' : ''}</div></form>`);
   $('#cancelar', m).onclick = fecharModal;
+  $('#duplicar', m)?.addEventListener('click', () => duplicarProjeto(p));
   $('#excluir', m)?.addEventListener('click', () => confirm(`Excluir o projeto "${p.nome}" e TODAS as suas tarefas?`) && tentar(async () => {
     await api('DELETE', `/api/projetos/${id}`); if (S.filtros.projeto == id) S.filtros.projeto = ''; fecharModal(); await carregar();
   }));
@@ -690,7 +712,7 @@ function abrirTarefa(id, novo = {}) {
       <div class="field w6 sub-rows"><span class="lbl">Recursos alocados (% de dedicação)</span><div id="alocs"></div>
         ${lock ? '' : '<button type="button" class="btn sm" id="add-aloc">+ recurso</button>'}</div>
       <div class="field w6 modal-foot" style="flex-direction:row"><button class="btn primary">Salvar</button><button type="button" class="btn" id="cancelar">Cancelar</button><span class="spacer"></span>
-        ${t ? `<span class="small muted">Folga: ${t.folga ?? '—'} dia(s) útil(eis)${t.critica ? ' · <b style="color:var(--crit)">caminho crítico</b>' : ''}</span> <button type="button" class="btn danger" id="excluir">Excluir</button>` : ''}</div>
+        ${t ? `<span class="small muted">Horas previstas: ${t.horas ?? '—'} h · Folga: ${t.folga ?? '—'} dia(s) útil(eis)${t.critica ? ' · <b style="color:var(--crit)">caminho crítico</b>' : ''}</span> <button type="button" class="btn danger" id="excluir">Excluir</button>` : ''}</div>
     </form></div><div id="tab-hist" class="hidden"></div>`);
 
   const f = $('#f-tar', m);
