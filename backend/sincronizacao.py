@@ -32,8 +32,9 @@ from . import db, eventos
 ARQUIVO = "gestor_dados.json"
 PASTA_DRIVE = "Gestor de Projetos"
 ESCOPO = "https://www.googleapis.com/auth/drive.file"
-TABELAS = ["recursos", "projetos", "tarefas", "dependencias", "alocacoes", "historico", "calendario_excecoes"]
-ORDEM_POR = {"calendario_excecoes": "data"}
+TABELAS = ["recursos", "projetos", "tarefas", "dependencias", "alocacoes", "historico", "calendario_excecoes",
+           "baselines", "apontamentos"]
+ORDEM_POR = {"calendario_excecoes": "data", "baselines": "tarefa_id"}
 
 _TRAVA = threading.RLock()
 _aplicando = False

@@ -538,6 +538,68 @@ def atualizar_progresso(conn, tid: int, percentual: int, usuario: str = "sistema
     return atualizar_tarefa(conn, tid, {"percentual": percentual}, usuario)
 
 
+# ------------------------------------------------------------------ linha de base e apontamentos
+def salvar_baseline(conn, pid: int, usuario: str = "sistema") -> dict:
+    """Guarda início/fim/duração atuais de todas as tarefas do projeto como linha de base (substitui a anterior)."""
+    _projeto(conn, pid)
+    conn.execute("DELETE FROM baselines WHERE projeto_id=?", (pid,))
+    conn.execute("INSERT INTO baselines (tarefa_id, projeto_id, inicio, fim, duracao)"
+                 " SELECT id, projeto_id, data_inicio, data_fim, duracao FROM tarefas WHERE projeto_id=?", (pid,))
+    n = conn.execute("SELECT COUNT(*) n FROM baselines WHERE projeto_id=?", (pid,)).fetchone()["n"]
+    eventos.publicar("recalculo", projeto_id=pid, usuario=usuario, afetadas=[])
+    return {"tarefas": n}
+
+
+def limpar_baseline(conn, pid: int, usuario: str = "sistema") -> dict:
+    _projeto(conn, pid)
+    conn.execute("DELETE FROM baselines WHERE projeto_id=?", (pid,))
+    eventos.publicar("recalculo", projeto_id=pid, usuario=usuario, afetadas=[])
+    return {"ok": True}
+
+
+def registrar_apontamento(conn, tid: int, dados: dict, usuario: str = "sistema") -> dict:
+    t = _tarefa(conn, tid)
+    if t["resumo"] or t["marco"]:
+        raise ErroNegocio("Aponte horas em uma tarefa (não em resumo ou marco).")
+    d = _d(dados.get("data")) or hoje_padrao()
+    try:
+        h = round(float(dados.get("horas")), 2)
+    except (TypeError, ValueError):
+        raise ErroNegocio("Informe as horas trabalhadas.")
+    if not (0 < h <= 24):
+        raise ErroNegocio("As horas devem estar entre 0 e 24.")
+    cur = conn.execute("INSERT INTO apontamentos (tarefa_id, data, horas, recurso, nota) VALUES (?,?,?,?,?)",
+                       (tid, d.isoformat(), h, (dados.get("recurso") or "").strip(), (dados.get("nota") or "").strip()))
+    _hist(conn, t, usuario, "horas_apontadas", None, f"{h:g} h em {d.isoformat()}")
+    eventos.publicar("recalculo", projeto_id=t["projeto_id"], usuario=usuario, afetadas=[])
+    return {"id": cur.lastrowid}
+
+
+def excluir_apontamento(conn, aid: int, usuario: str = "sistema") -> None:
+    a = conn.execute("SELECT * FROM apontamentos WHERE id=?", (aid,)).fetchone()
+    if not a:
+        raise ErroNegocio("Apontamento não encontrado.", 404)
+    t = _tarefa(conn, a["tarefa_id"])
+    conn.execute("DELETE FROM apontamentos WHERE id=?", (aid,))
+    _hist(conn, t, usuario, "horas_removidas", f"{a['horas']:g} h em {a['data']}", None)
+    eventos.publicar("recalculo", projeto_id=t["projeto_id"], usuario=usuario, afetadas=[])
+
+
+def listar_apontamentos(conn, tarefa_id=None, projeto_id=None, desde=None) -> list[dict]:
+    where, args = [], []
+    if tarefa_id:
+        where.append("a.tarefa_id=?"); args.append(tarefa_id)
+    if projeto_id:
+        where.append("t.projeto_id=?"); args.append(projeto_id)
+    if desde:
+        where.append("a.data>=?"); args.append(desde)
+    rows = conn.execute(
+        "SELECT a.id, a.tarefa_id, t.nome AS tarefa, t.projeto_id, a.data, a.horas, a.recurso, a.nota"
+        " FROM apontamentos a JOIN tarefas t ON t.id=a.tarefa_id"
+        f"{' WHERE ' + ' AND '.join(where) if where else ''} ORDER BY a.data DESC, a.id DESC", args)
+    return [dict(r) for r in rows]
+
+
 def excluir_tarefa(conn, tid: int, usuario: str = "sistema") -> None:
     t = _tarefa(conn, tid)
     _hist(conn, t, usuario, "excluida", t["nome"], None)
@@ -894,6 +956,11 @@ def listar_tarefas(conn, hoje: date | None = None, projeto_id=None, responsavel=
         aloc[a["tarefa_id"]].append({"recurso_id": a["recurso_id"], "nome": a["nome"], "percentual": a["percentual"]})
     sobre = _carga(conn, hoje)["tarefas_sobrecarregadas"]
     cal_h, horas_h = calendario(conn), horas_semana(conn)
+    base = {b["tarefa_id"]: b for b in conn.execute("SELECT * FROM baselines")}
+    real = {a["tarefa_id"]: a["h"] for a in conn.execute("SELECT tarefa_id, SUM(horas) h FROM apontamentos GROUP BY tarefa_id")}
+
+    def var_dias(atual: str, antes: str) -> int:
+        return cal_h.indice_anterior(date.fromisoformat(atual)) - cal_h.indice_anterior(date.fromisoformat(antes))
 
     filhos = defaultdict(list)
     for r in rows:
@@ -910,6 +977,10 @@ def listar_tarefas(conn, hoje: date | None = None, projeto_id=None, responsavel=
                 alocacoes=aloc.get(r["id"], []), sobrecarga=r["id"] in sobre,
                 status_base=r["status"],
             )
+            b = base.get(r["id"])
+            d["base_inicio"], d["base_fim"] = (b["inicio"], b["fim"]) if b else (None, None)
+            d["var_inicio"] = var_dias(r["data_inicio"], b["inicio"]) if b else None
+            d["var_fim"] = var_dias(r["data_fim"], b["fim"]) if b else None
             saida.append(d)
             idx = len(saida) - 1
             visitar(pid_proj, r["id"], nivel + 1, wbs + ".")
@@ -918,7 +989,9 @@ def listar_tarefas(conn, hoje: date | None = None, projeto_id=None, responsavel=
                 d["status"] = _status_resumo(d["percentual"], [x["status"] for x in sub])
                 d["atraso_dias"] = 0
                 d["horas"] = round(sum(x["horas"] for x in sub), 2)
+                d["horas_realizadas"] = round(sum(x["horas_realizadas"] for x in sub), 2)
             else:
+                d["horas_realizadas"] = round(real.get(r["id"], 0.0), 2)
                 d["horas"] = 0.0 if r["marco"] else horas_entre(cal_h, horas_h, date.fromisoformat(r["data_inicio"]), date.fromisoformat(r["data_fim"]))
                 d["status"] = _status_efetivo(r["status"], r["percentual"], r["data_fim"], hoje)
                 d["atraso_dias"] = (hoje - date.fromisoformat(r["data_fim"])).days if d["status"] == "atrasado" else 0

@@ -86,6 +86,13 @@ class DuplicarIn(BaseModel):
     data_inicio: Optional[str] = None
 
 
+class ApontamentoIn(BaseModel):
+    data: Optional[str] = None
+    horas: float
+    recurso: Optional[str] = None
+    nota: Optional[str] = None
+
+
 class HorasIn(BaseModel):
     horas: list[float]
 
@@ -166,6 +173,37 @@ def api_criar_projeto(body: ProjetoIn, request: Request):
 def api_duplicar_projeto(pid: int, body: DuplicarIn, request: Request):
     with db.transacao() as c:
         return servico.duplicar_projeto(c, pid, _dump(body), usuario_da(request))
+
+
+@app.post("/api/projetos/{pid}/baseline", status_code=201)
+def api_salvar_baseline(pid: int, request: Request):
+    with db.transacao() as c:
+        return servico.salvar_baseline(c, pid, usuario_da(request))
+
+
+@app.delete("/api/projetos/{pid}/baseline")
+def api_limpar_baseline(pid: int, request: Request):
+    with db.transacao() as c:
+        return servico.limpar_baseline(c, pid, usuario_da(request))
+
+
+@app.get("/api/apontamentos")
+def api_apontamentos(tarefa_id: Optional[int] = None, projeto_id: Optional[int] = None, desde: Optional[str] = None):
+    with db.leitura() as c:
+        return servico.listar_apontamentos(c, tarefa_id, projeto_id, desde)
+
+
+@app.post("/api/tarefas/{tid}/apontamentos", status_code=201)
+def api_registrar_apontamento(tid: int, body: ApontamentoIn, request: Request):
+    with db.transacao() as c:
+        return servico.registrar_apontamento(c, tid, _dump(body), usuario_da(request))
+
+
+@app.delete("/api/apontamentos/{aid}")
+def api_excluir_apontamento(aid: int, request: Request):
+    with db.transacao() as c:
+        servico.excluir_apontamento(c, aid, usuario_da(request))
+    return {"ok": True}
 
 
 @app.patch("/api/projetos/{pid}")
