@@ -339,3 +339,24 @@ def test_jornada_por_dia_da_semana(c):
     assert tarefa["horas"] == 44            # 5 x 8 h + sábado 4 h
     assert c.put("/api/calendario/horas", json={"horas": [0] * 7}).status_code == 400
     assert c.put("/api/calendario/horas", json={"horas": [8, 8]}).status_code == 400
+
+
+def test_linha_de_base_e_apontamento_de_horas(c):
+    c.post("/api/demo")
+    pid = c.get("/api/projetos").json()[0]["id"]
+    folhas = [t for t in c.get("/api/tarefas", params={"projeto_id": pid}).json() if not t["resumo"] and not t["marco"]]
+    t = folhas[0]
+    assert t["base_fim"] is None and t["var_fim"] is None
+    assert c.post(f"/api/projetos/{pid}/baseline").json()["tarefas"] > 0
+    c.patch(f"/api/tarefas/{t['id']}", json={"duracao": t["duracao"] + 2})
+    novo = next(x for x in c.get("/api/tarefas", params={"projeto_id": pid}).json() if x["id"] == t["id"])
+    assert novo["base_fim"] == t["data_fim"] and novo["var_fim"] == 2 and novo["var_inicio"] == 0
+    assert c.post(f"/api/tarefas/{t['id']}/apontamentos", json={"horas": 6.5, "data": t["data_inicio"]}).status_code == 201
+    assert c.post(f"/api/tarefas/{t['id']}/apontamentos", json={"horas": 30}).status_code == 400
+    res = next(x for x in c.get("/api/tarefas", params={"projeto_id": pid}).json() if x["resumo"])
+    assert res["horas_realizadas"] == 6.5
+    ap = c.get("/api/apontamentos", params={"tarefa_id": t["id"]}).json()
+    assert len(ap) == 1 and ap[0]["horas"] == 6.5
+    assert c.delete(f"/api/apontamentos/{ap[0]['id']}").status_code == 200
+    assert c.delete(f"/api/projetos/{pid}/baseline").status_code == 200
+    assert next(x for x in c.get("/api/tarefas", params={"projeto_id": pid}).json() if x["id"] == t["id"])["base_fim"] is None
