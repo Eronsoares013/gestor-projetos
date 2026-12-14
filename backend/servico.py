@@ -41,6 +41,35 @@ def dias_semana(conn) -> tuple[int, ...]:
     return dias or (0, 1, 2, 3, 4)
 
 
+def horas_semana(conn) -> list[float]:
+    """Horas de trabalho de cada dia da semana (0=segunda … 6=domingo). Dia fora de dias_semana = 0."""
+    dias = dias_semana(conn)
+    r = conn.execute("SELECT valor FROM config WHERE chave='horas_semana'").fetchone()
+    try:
+        guardado = [float(x) for x in r["valor"].split(",")] if r else []
+    except ValueError:
+        guardado = []
+    if len(guardado) != 7:
+        guardado = [8.0] * 7
+    return [(guardado[i] if guardado[i] > 0 else 8.0) if i in dias else 0.0 for i in range(7)]
+
+
+def _horas_do_dia(d: date, cal: Calendario, horas: list[float]) -> float:
+    """Horas de trabalho em uma data (exceção 'trabalhado' usa a jornada do dia da semana, ou a maior)."""
+    if not cal.eh_util(d):
+        return 0.0
+    h = horas[d.weekday()]
+    return h if h > 0 else max(horas)
+
+
+def horas_entre(cal: Calendario, horas: list[float], ini: date, fim: date) -> float:
+    total, d = 0.0, ini
+    while d <= fim:
+        total += _horas_do_dia(d, cal, horas)
+        d += timedelta(days=1)
+    return round(total, 2)
+
+
 def calendario(conn) -> Calendario:
     exc = tuple((r["data"], bool(r["util"])) for r in
                 conn.execute("SELECT data, util FROM calendario_excecoes ORDER BY data"))
@@ -108,6 +137,62 @@ def criar_projeto(conn, dados: dict, usuario: str = "sistema") -> dict:
     pid = cur.lastrowid
     eventos.publicar("projeto_criado", projeto_id=pid, usuario=usuario)
     return {"id": pid}
+
+
+def duplicar_projeto(conn, pid: int, dados: dict, usuario: str = "sistema") -> dict:
+    """Copia o projeto (tarefas, hierarquia, dependências e alocações) como modelo, zerando o andamento.
+
+    Com `data_inicio`, desloca todas as datas pelo mesmo número de dias úteis.
+    """
+    p = _projeto(conn, pid)
+    nome = (dados.get("nome") or "").strip() or f"{p['nome']} (cópia)"
+    novo_ini = _d(dados.get("data_inicio"))
+    tarefas = [dict(r) for r in conn.execute("SELECT * FROM tarefas WHERE projeto_id=? ORDER BY id", (pid,))]
+    cal = calendario(conn)
+    ini_ant = _d(p["data_inicio"]) or (min((date.fromisoformat(t["data_inicio"]) for t in tarefas), default=None))
+    desl = 0
+    if novo_ini and ini_ant:
+        try:
+            desl = cal.indice(novo_ini) - cal.indice(ini_ant)
+        except ValueError:
+            desl = 0
+
+    def mover(d: date | None):
+        if d is None or not desl:
+            return d
+        try:
+            return cal.data(cal.indice(d) + desl)
+        except ValueError:
+            return d
+
+    fim_prev = _d(p["data_fim_prevista"])
+    cur = conn.execute(
+        "INSERT INTO projetos (nome, cliente, data_inicio, data_fim_prevista, status, responsavel) VALUES (?,?,?,?,?,?)",
+        (nome, p["cliente"], (novo_ini or ini_ant) and (novo_ini or ini_ant).isoformat(),
+         mover(fim_prev) and mover(fim_prev).isoformat(), "planejado", p["responsavel"]))
+    novo = cur.lastrowid
+    ids: dict[int, int] = {}
+    for t in tarefas:
+        di, df = mover(date.fromisoformat(t["data_inicio"])), mover(date.fromisoformat(t["data_fim"]))
+        c = conn.execute(
+            "INSERT INTO tarefas (projeto_id, nome, data_inicio, data_fim, duracao, percentual, responsavel, prioridade,"
+            " status, marco, ordem, notas, resumo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (novo, t["nome"], di.isoformat(), df.isoformat(), t["duracao"], 0, t["responsavel"], t["prioridade"],
+             "planejado", t["marco"], t["ordem"], t["notas"], t["resumo"]))
+        ids[t["id"]] = c.lastrowid
+    for t in tarefas:
+        if t["pai_id"] in ids:
+            conn.execute("UPDATE tarefas SET pai_id=? WHERE id=?", (ids[t["pai_id"]], ids[t["id"]]))
+    for d in conn.execute("SELECT * FROM dependencias WHERE tarefa_id IN (SELECT id FROM tarefas WHERE projeto_id=?)", (pid,)).fetchall():
+        if d["predecessora_id"] in ids:
+            conn.execute("INSERT INTO dependencias (tarefa_id, predecessora_id, tipo, lag) VALUES (?,?,?,?)",
+                         (ids[d["tarefa_id"]], ids[d["predecessora_id"]], d["tipo"], d["lag"]))
+    for a in conn.execute("SELECT * FROM alocacoes WHERE tarefa_id IN (SELECT id FROM tarefas WHERE projeto_id=?)", (pid,)).fetchall():
+        conn.execute("INSERT INTO alocacoes (tarefa_id, recurso_id, percentual) VALUES (?,?,?)",
+                     (ids[a["tarefa_id"]], a["recurso_id"], a["percentual"]))
+    recalcular(conn, novo, usuario)
+    eventos.publicar("projeto_criado", projeto_id=novo, usuario=usuario)
+    return {"id": novo, "tarefas": len(ids)}
 
 
 def atualizar_projeto(conn, pid: int, dados: dict, usuario: str = "sistema") -> dict:
@@ -618,6 +703,7 @@ def listar_recursos(conn) -> list[dict]:
 def obter_calendario(conn) -> dict:
     return {
         "dias_semana": list(dias_semana(conn)),
+        "horas_semana": horas_semana(conn),
         "excecoes": [{"data": r["data"], "util": bool(r["util"]), "descricao": r["descricao"]}
                      for r in conn.execute("SELECT * FROM calendario_excecoes ORDER BY data")],
     }
@@ -639,6 +725,23 @@ def definir_dias_semana(conn, dias: list[int]) -> dict:
         raise ErroNegocio("Marque ao menos um dia da semana (0=segunda … 6=domingo).")
     conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('dias_semana', ?)",
                  (",".join(map(str, limpo)),))
+    _recalcular_todos(conn)
+    return obter_calendario(conn)
+
+
+def definir_horas_semana(conn, horas: list[float]) -> dict:
+    """Jornada (horas) de cada dia da semana; dia com 0 h não tem trabalho."""
+    try:
+        h = [round(float(x), 2) for x in horas]
+    except (TypeError, ValueError):
+        raise ErroNegocio("Horas inválidas.")
+    if len(h) != 7 or any(x < 0 or x > 24 for x in h):
+        raise ErroNegocio("Informe as horas (0 a 24) de cada dia da semana, de segunda a domingo.")
+    dias = [i for i, x in enumerate(h) if x > 0]
+    if not dias:
+        raise ErroNegocio("Pelo menos um dia da semana precisa ter horas de trabalho.")
+    conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('horas_semana', ?)", (",".join(f"{x:g}" for x in h),))
+    conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('dias_semana', ?)", (",".join(map(str, dias)),))
     _recalcular_todos(conn)
     return obter_calendario(conn)
 
@@ -734,6 +837,7 @@ def agenda_recursos(conn, inicio: str | None = None, dias: int = 42, hoje: date 
     """
     hoje = hoje or hoje_padrao()
     cal = calendario(conn)
+    hs = horas_semana(conn)
     ini = _d(inicio) or (hoje - timedelta(days=hoje.weekday()))
     dias = max(7, min(int(dias), 120))
     datas = [ini + timedelta(days=i) for i in range(dias)]
@@ -763,7 +867,7 @@ def agenda_recursos(conn, inicio: str | None = None, dias: int = 42, hoje: date 
         recursos.append({"nome": nome, "tipo": tipo, "capacidade": c, "celulas": celulas,
                          "dias_conflito": sum(1 for x in celulas if x["conflito"])})
     return {"inicio": ini.isoformat(), "hoje": hoje.isoformat(),
-            "dias": [{"data": d.isoformat(), "util": cal.eh_util(d)} for d in datas],
+            "dias": [{"data": d.isoformat(), "util": cal.eh_util(d), "horas": _horas_do_dia(d, cal, hs)} for d in datas],
             "projetos": [{"id": pid, "nome": n} for pid, n in sorted(proj.items())],
             "recursos": recursos}
 
@@ -789,6 +893,7 @@ def listar_tarefas(conn, hoje: date | None = None, projeto_id=None, responsavel=
     for a in conn.execute("SELECT a.tarefa_id, a.recurso_id, r.nome, a.percentual FROM alocacoes a JOIN recursos r ON r.id=a.recurso_id"):
         aloc[a["tarefa_id"]].append({"recurso_id": a["recurso_id"], "nome": a["nome"], "percentual": a["percentual"]})
     sobre = _carga(conn, hoje)["tarefas_sobrecarregadas"]
+    cal_h, horas_h = calendario(conn), horas_semana(conn)
 
     filhos = defaultdict(list)
     for r in rows:
@@ -812,7 +917,9 @@ def listar_tarefas(conn, hoje: date | None = None, projeto_id=None, responsavel=
                 sub = [x for x in saida[idx + 1:] if x["nivel"] == nivel + 1]
                 d["status"] = _status_resumo(d["percentual"], [x["status"] for x in sub])
                 d["atraso_dias"] = 0
+                d["horas"] = round(sum(x["horas"] for x in sub), 2)
             else:
+                d["horas"] = 0.0 if r["marco"] else horas_entre(cal_h, horas_h, date.fromisoformat(r["data_inicio"]), date.fromisoformat(r["data_fim"]))
                 d["status"] = _status_efetivo(r["status"], r["percentual"], r["data_fim"], hoje)
                 d["atraso_dias"] = (hoje - date.fromisoformat(r["data_fim"])).days if d["status"] == "atrasado" else 0
 

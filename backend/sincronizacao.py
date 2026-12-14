@@ -75,8 +75,8 @@ def exportar_snapshot(conn) -> dict:
     tabelas = {}
     for t in TABELAS:
         tabelas[t] = [dict(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY {ORDEM_POR.get(t, 'id')}")]
-    r = conn.execute("SELECT valor FROM config WHERE chave='dias_semana'").fetchone()
-    tabelas["config"] = [{"chave": "dias_semana", "valor": r["valor"]}] if r else []
+    tabelas["config"] = [{"chave": r["chave"], "valor": r["valor"]} for r in conn.execute(
+        "SELECT chave, valor FROM config WHERE chave IN ('dias_semana','horas_semana') ORDER BY chave")]
     return {"formato": 1, "tabelas": tabelas}
 
 
@@ -96,7 +96,7 @@ def importar_snapshot(conn, snap: dict) -> None:
     tab = snap["tabelas"]
     for t in reversed(TABELAS):
         conn.execute(f"DELETE FROM {t}")
-    conn.execute("DELETE FROM config WHERE chave='dias_semana'")
+    conn.execute("DELETE FROM config WHERE chave IN ('dias_semana','horas_semana')")
     conn.execute("DELETE FROM sqlite_sequence WHERE name IN (%s)" % ",".join("?" * len(TABELAS)), TABELAS)   # próximos ids = maior id + 1
     colunas = {t: [r["name"] for r in conn.execute(f"PRAGMA table_info({t})")] for t in TABELAS}
 
@@ -111,8 +111,8 @@ def importar_snapshot(conn, snap: dict) -> None:
         if linha.get("pai_id") is not None:
             conn.execute("UPDATE tarefas SET pai_id=? WHERE id=?", (linha["pai_id"], linha["id"]))
     for c in tab.get("config", []):
-        if c.get("chave") == "dias_semana":
-            conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('dias_semana', ?)", (str(c["valor"]),))
+        if c.get("chave") in ("dias_semana", "horas_semana"):
+            conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES (?, ?)", (c["chave"], str(c["valor"])))
 
 
 # ------------------------------------------------------------------ transportes

@@ -81,6 +81,15 @@ class SemanaIn(BaseModel):
     dias: list[int]
 
 
+class DuplicarIn(BaseModel):
+    nome: Optional[str] = None
+    data_inicio: Optional[str] = None
+
+
+class HorasIn(BaseModel):
+    horas: list[float]
+
+
 class ExcecaoIn(BaseModel):
     data: str
     util: bool
@@ -151,6 +160,12 @@ def api_projetos():
 def api_criar_projeto(body: ProjetoIn, request: Request):
     with db.transacao() as c:
         return servico.criar_projeto(c, _dump(body), usuario_da(request))
+
+
+@app.post("/api/projetos/{pid}/duplicar", status_code=201)
+def api_duplicar_projeto(pid: int, body: DuplicarIn, request: Request):
+    with db.transacao() as c:
+        return servico.duplicar_projeto(c, pid, _dump(body), usuario_da(request))
 
 
 @app.patch("/api/projetos/{pid}")
@@ -312,6 +327,12 @@ def api_calendario():
 def api_calendario_semana(body: SemanaIn):
     with db.transacao() as c:
         return servico.definir_dias_semana(c, body.dias)
+
+
+@app.put("/api/calendario/horas")
+def api_calendario_horas(body: HorasIn):
+    with db.transacao() as c:
+        return servico.definir_horas_semana(c, body.horas)
 
 
 @app.post("/api/calendario/excecoes", status_code=201)

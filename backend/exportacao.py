@@ -172,6 +172,7 @@ def _abas_completas(wb, dados: dict, projeto_id, projs: dict, tarefas: list[dict
     w = aba("Calendário", ["Tipo", "Valor", "Dia de trabalho?", "Descrição"])
     cal = dados.get("calendario") or {}
     w.append(["semana", ",".join(map(str, cal.get("dias_semana", [0, 1, 2, 3, 4]))), "", "0=segunda … 6=domingo"])
+    w.append(["horas", ",".join(f"{x:g}" for x in cal.get("horas_semana", [8, 8, 8, 8, 8, 0, 0])), "", "horas de trabalho de segunda a domingo"])
     for x in cal.get("excecoes", []):
         w.append(["excecao", x["data"], "Sim" if x["util"] else "Não", x.get("descricao") or ""])
 

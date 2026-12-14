@@ -128,14 +128,20 @@ def _calendario_do_arquivo(conn, wb, tinha_projetos: bool, avisos: list[str]) ->
     linhas = _abas(wb, "Calendário")
     if not linhas:
         return
-    semana, excecoes = None, {}
+    semana, excecoes, horas = None, {}, None
     for r in linhas:
         if r[0] == "semana":
             semana = sorted({int(x) for x in str(r[1]).split(",") if x.strip().isdigit()})
+        elif r[0] == "horas":
+            try:
+                horas = [float(x) for x in str(r[1]).split(",")]
+            except ValueError:
+                horas = None
         elif r[0] == "excecao" and _data(r[1]):
             excecoes[_data(r[1]).isoformat()] = (1 if str(r[2]).strip().lower().startswith("s") else 0, str(r[3] or ""))
     atual = s.obter_calendario(conn)
-    igual = (semana is None or semana == atual["dias_semana"]) and all(
+    igual = (semana is None or semana == atual["dias_semana"]) and (
+        horas is None or horas == atual["horas_semana"]) and all(
         d in {e["data"] for e in atual["excecoes"]} for d in excecoes)
     if igual:
         return
@@ -146,6 +152,8 @@ def _calendario_do_arquivo(conn, wb, tinha_projetos: bool, avisos: list[str]) ->
         return
     if semana:
         conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('dias_semana', ?)", (",".join(map(str, semana)),))
+    if horas and len(horas) == 7:
+        conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('horas_semana', ?)", (",".join(f"{x:g}" for x in horas),))
     for d, (util, desc) in excecoes.items():
         conn.execute("INSERT OR REPLACE INTO calendario_excecoes (data, util, descricao) VALUES (?,?,?)", (d, util, desc))
     avisos.append("Calendário de trabalho do arquivo aplicado (esta instalação ainda não tinha projetos).")
