@@ -1,0 +1,109 @@
+name: Construir programa (.exe) e aplicativo (APK)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:        # botão “Run workflow” na aba Actions
+
+jobs:
+  windows-exe:
+    name: Programa do computador (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Gerar links de download
+        shell: python
+        working-directory: ${{ github.workspace }}
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          import json, os
+          base = "https://github.com/" + os.environ["REPO"] + "/releases/latest"
+          json.dump({"repo": os.environ["REPO"], "pagina": base, "exe": base + "/download/GestorProjetos.exe",
+                     "apk": base + "/download/GestorProjetos.apk"}, open("frontend/links.json", "w"))
+      - name: Instalar dependências
+        run: python -m pip install -r requirements.txt pyinstaller pytest httpx
+      - name: Testes
+        run: python -m pytest -q
+      - name: Gerar GestorProjetos.exe
+        run: python construir_exe.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GestorProjetos-Windows
+          path: dist/GestorProjetos.exe
+
+  android-apk:
+    name: Aplicativo Android (APK)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Gerar links de download
+        shell: python
+        working-directory: ${{ github.workspace }}
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          import json, os
+          base = "https://github.com/" + os.environ["REPO"] + "/releases/latest"
+          json.dump({"repo": os.environ["REPO"], "pagina": base, "exe": base + "/download/GestorProjetos.exe",
+                     "apk": base + "/download/GestorProjetos.apk"}, open("frontend/links.json", "w"))
+      - name: Instalar e testar o motor
+        run: |
+          npm install
+          npm test
+      - name: Montar a pasta www
+        run: node build_www.mjs
+      - name: Criar o projeto Android
+        run: |
+          npx cap add android
+          npx cap sync android
+      - name: Licenças e plataforma do Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" || true
+      - name: Compilar o APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GestorProjetos-Android
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+
+  publicar:
+    name: Publicar para download (Releases)
+    needs: [windows-exe, android-apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artefatos
+      - name: Nomear os arquivos
+        run: |
+          mkdir pub
+          cp artefatos/GestorProjetos-Windows/GestorProjetos.exe pub/GestorProjetos.exe
+          cp artefatos/GestorProjetos-Android/app-debug.apk pub/GestorProjetos.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Versão ${{ github.run_number }}
+          make_latest: true
+          files: |
+            pub/GestorProjetos.exe
+            pub/GestorProjetos.apk
