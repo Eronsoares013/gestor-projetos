@@ -309,3 +309,33 @@ def test_xml_ida_e_volta_com_recursos_e_responsavel(c):
     a, b = _impressao_digital(c, p), _impressao_digital(c, r["projetos"][0]["projeto_id"])
     assert a["tarefas"] == b["tarefas"]
     assert a["projeto"][:1] + a["projeto"][3:] == b["projeto"][:1] + b["projeto"][3:]     # cliente e fim previsto
+
+
+def test_duplicar_projeto_como_modelo(c):
+    c.post("/api/demo")
+    projs = c.get("/api/projetos").json()
+    alfa = next(p for p in projs if "Alfa" in p["nome"])
+    antes = [t for t in c.get("/api/tarefas", params={"projeto_id": alfa["id"]}).json()]
+    r = c.post(f"/api/projetos/{alfa['id']}/duplicar", json={"nome": "Modelo TR-03", "data_inicio": "2027-02-01"})
+    assert r.status_code == 201 and r.json()["tarefas"] == len(antes)
+    novo = r.json()["id"]
+    cop = c.get("/api/tarefas", params={"projeto_id": novo}).json()
+    assert len(cop) == len(antes) and all(t["percentual"] == 0 for t in cop)
+    assert min(t["data_inicio"] for t in cop) >= "2027-02-01"
+    assert [t["wbs"] for t in cop] == [t["wbs"] for t in antes]
+    assert sum(len(t["predecessoras"]) for t in cop) == sum(len(t["predecessoras"]) for t in antes)
+    assert sum(len(t["alocacoes"]) for t in cop) == sum(len(t["alocacoes"]) for t in antes)
+    assert c.post("/api/projetos/9999/duplicar", json={}).status_code == 404
+
+
+def test_jornada_por_dia_da_semana(c):
+    cal = c.get("/api/calendario").json()
+    assert cal["horas_semana"] == [8, 8, 8, 8, 8, 0, 0]
+    r = c.put("/api/calendario/horas", json={"horas": [8, 8, 8, 8, 8, 4, 0]})
+    assert r.status_code == 200 and r.json()["dias_semana"] == [0, 1, 2, 3, 4, 5]
+    pid = c.post("/api/projetos", json={"nome": "H", "data_inicio": "2026-10-05"}).json()["id"]
+    t = c.post("/api/tarefas", json={"nome": "T", "projeto_id": pid, "data_inicio": "2026-10-05", "duracao": 6}).json()
+    tarefa = next(x for x in c.get("/api/tarefas").json() if x["id"] == t["id"])
+    assert tarefa["horas"] == 44            # 5 x 8 h + sábado 4 h
+    assert c.put("/api/calendario/horas", json={"horas": [0] * 7}).status_code == 400
+    assert c.put("/api/calendario/horas", json={"horas": [8, 8]}).status_code == 400
