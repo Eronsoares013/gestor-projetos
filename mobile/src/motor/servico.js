@@ -30,6 +30,28 @@
     }
     return dias.length ? dias : [0, 1, 2, 3, 4];
   }
+  /** Horas de cada dia da semana (0=segunda … 6=domingo); dia fora de dias_semana = 0. */
+  function horasSemana(conn) {
+    const dias = diasSemanaCfg(conn);
+    const r = conn.get("SELECT valor FROM config WHERE chave='horas_semana'");
+    let guard = [];
+    if (r) {
+      guard = String(r.valor).split(',').map((x) => Number(x));
+      if (guard.some((x) => !Number.isFinite(x))) guard = [];
+    }
+    if (guard.length !== 7) guard = [8, 8, 8, 8, 8, 8, 8];
+    return guard.map((h, i) => (dias.includes(i) ? (h > 0 ? h : 8) : 0));
+  }
+  function _horasDoDia(d, cal, horas) {
+    if (!cal.ehUtil(d)) return 0;
+    const h = horas[diaSemana(d)];
+    return h > 0 ? h : Math.max(...horas);
+  }
+  function horasEntre(cal, horas, ini, fim) {
+    let total = 0;
+    for (let d = ini; d <= fim; d++) total += _horasDoDia(d, cal, horas);
+    return Math.round(total * 100) / 100;
+  }
   function calendario(conn) {
     const exc = conn.all('SELECT data, util FROM calendario_excecoes ORDER BY data').map((r) => [r.data, !!r.util]);
     return Calendario.obter(diasSemanaCfg(conn), exc);
@@ -76,6 +98,48 @@
         ou(dados.status, 'planejado'), ou(dados.responsavel, '')]);
     publicar(conn, 'projeto_criado', { projeto_id: pid, usuario });
     return { id: pid };
+  }
+
+  function duplicarProjeto(conn, pid, dados, usuario = 'sistema') {
+    const p = _projeto(conn, pid);
+    const nome = strip(ou(dados.nome, '')) || (p.nome + ' (cópia)');
+    const novoIni = _d(dados.data_inicio);
+    const tarefas = conn.all('SELECT * FROM tarefas WHERE projeto_id=? ORDER BY id', [pid]);
+    const cal = calendario(conn);
+    let iniAnt = _d(p.data_inicio);
+    if (iniAnt === null && tarefas.length) iniAnt = Math.min(...tarefas.map((t) => diaNum(t.data_inicio)));
+    let desl = 0;
+    if (novoIni !== null && iniAnt !== null) {
+      try { desl = cal.indice(novoIni) - cal.indice(iniAnt); } catch (e) { desl = 0; }
+    }
+    const mover = (d) => {
+      if (d === null || !desl) return d;
+      try { return cal.data(cal.indice(d) + desl); } catch (e) { return d; }
+    };
+    const fimPrev = _d(p.data_fim_prevista);
+    const base = novoIni !== null ? novoIni : iniAnt;
+    const fimNovo = mover(fimPrev);
+    const { lastId: novo } = conn.run(
+      'INSERT INTO projetos (nome, cliente, data_inicio, data_fim_prevista, status, responsavel) VALUES (?,?,?,?,?,?)',
+      [nome, p.cliente, base === null ? null : iso(base), fimNovo === null ? null : iso(fimNovo), 'planejado', p.responsavel]);
+    const ids = new Map();
+    for (const t of tarefas) {
+      const di = mover(diaNum(t.data_inicio)), df = mover(diaNum(t.data_fim));
+      const { lastId } = conn.run(
+        'INSERT INTO tarefas (projeto_id, nome, data_inicio, data_fim, duracao, percentual, responsavel, prioridade, status, marco, ordem, notas, resumo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [novo, t.nome, iso(di), iso(df), t.duracao, 0, t.responsavel, t.prioridade, 'planejado', t.marco, t.ordem, t.notas, t.resumo]);
+      ids.set(t.id, lastId);
+    }
+    for (const t of tarefas) if (ids.has(t.pai_id)) conn.run('UPDATE tarefas SET pai_id=? WHERE id=?', [ids.get(t.pai_id), ids.get(t.id)]);
+    for (const d of conn.all('SELECT * FROM dependencias WHERE tarefa_id IN (SELECT id FROM tarefas WHERE projeto_id=?)', [pid])) {
+      if (ids.has(d.predecessora_id)) conn.run('INSERT INTO dependencias (tarefa_id, predecessora_id, tipo, lag) VALUES (?,?,?,?)', [ids.get(d.tarefa_id), ids.get(d.predecessora_id), d.tipo, d.lag]);
+    }
+    for (const a of conn.all('SELECT * FROM alocacoes WHERE tarefa_id IN (SELECT id FROM tarefas WHERE projeto_id=?)', [pid])) {
+      conn.run('INSERT INTO alocacoes (tarefa_id, recurso_id, percentual) VALUES (?,?,?)', [ids.get(a.tarefa_id), a.recurso_id, a.percentual]);
+    }
+    recalcular(conn, novo, usuario);
+    publicar(conn, 'projeto_criado', { projeto_id: novo, usuario });
+    return { id: novo, tarefas: ids.size };
   }
 
   function atualizarProjeto(conn, pid, dados, usuario = 'sistema') {
@@ -489,6 +553,7 @@
   function obterCalendario(conn) {
     return {
       dias_semana: diasSemanaCfg(conn),
+      horas_semana: horasSemana(conn),
       excecoes: conn.all('SELECT * FROM calendario_excecoes ORDER BY data').map((r) => ({ data: r.data, util: !!r.util, descricao: r.descricao })),
     };
   }
@@ -507,6 +572,24 @@
     } catch (e) { throw new ErroNegocio('Dias da semana inválidos.'); }
     if (!limpo.length || limpo.some((d) => d < 0 || d > 6)) throw new ErroNegocio('Marque ao menos um dia da semana (0=segunda … 6=domingo).');
     conn.run("INSERT OR REPLACE INTO config (chave, valor) VALUES ('dias_semana', ?)", [limpo.join(',')]);
+    _recalcularTodos(conn);
+    return obterCalendario(conn);
+  }
+  function definirHorasSemana(conn, horas) {
+    let h;
+    try {
+      h = horas.map((x) => {
+        const n = _num(x);
+        if (!Number.isFinite(n)) throw new TypeError('x');
+        return Math.round(n * 100) / 100;
+      });
+    } catch (e) { throw new ErroNegocio('Horas inválidas.'); }
+    if (h.length !== 7 || h.some((x) => x < 0 || x > 24)) throw new ErroNegocio('Informe as horas (0 a 24) de cada dia da semana, de segunda a domingo.');
+    const dias = [];
+    h.forEach((x, i) => { if (x > 0) dias.push(i); });
+    if (!dias.length) throw new ErroNegocio('Pelo menos um dia da semana precisa ter horas de trabalho.');
+    conn.run("INSERT OR REPLACE INTO config (chave, valor) VALUES ('horas_semana', ?)", [h.join(',')]);
+    conn.run("INSERT OR REPLACE INTO config (chave, valor) VALUES ('dias_semana', ?)", [dias.join(',')]);
     _recalcularTodos(conn);
     return obterCalendario(conn);
   }
@@ -590,6 +673,7 @@
     hoje = hoje === null ? hojePadrao(conn) : hoje;
     const cal = calendario(conn);
     let ini = _d(inicio);
+    const hs = horasSemana(conn);
     if (ini === null) ini = hoje - diaSemana(hoje);
     dias = Math.max(7, Math.min(Math.trunc(dias), 120));
     const datas = Array.from({ length: dias }, (_, i) => ini + i);
@@ -623,7 +707,7 @@
     }
     return {
       inicio: iso(ini), hoje: iso(hoje),
-      dias: datas.map((d) => ({ data: iso(d), util: cal.ehUtil(d) })),
+      dias: datas.map((d) => ({ data: iso(d), util: cal.ehUtil(d), horas: _horasDoDia(d, cal, hs) })),
       projetos: [...proj].sort((a, b) => a[0] - b[0]).map(([id, nome]) => ({ id, nome })),
       recursos,
     };
@@ -644,6 +728,7 @@
       _mapa(aloc, a.tarefa_id).push({ recurso_id: a.recurso_id, nome: a.nome, percentual: a.percentual });
     }
     const sobre = _carga(conn).tarefas_sobrecarregadas;
+    const calH = calendario(conn), horasH = horasSemana(conn);
 
     const filhos = new Map();
     const ch = (p, pai) => p + '|' + (pai === null ? '' : pai);
@@ -664,7 +749,9 @@
           const sub = saida.slice(idx + 1).filter((x) => x.nivel === nivel + 1);
           d.status = _statusResumo(d.percentual, sub.map((x) => x.status));
           d.atraso_dias = 0;
+          d.horas = Math.round(sub.reduce((a, x) => a + x.horas, 0) * 100) / 100;
         } else {
+          d.horas = r.marco ? 0 : horasEntre(calH, horasH, diaNum(r.data_inicio), diaNum(r.data_fim));
           d.status = _statusEfetivo(r.status, r.percentual, r.data_fim, hoje);
           d.atraso_dias = d.status === 'atrasado' ? hoje - diaNum(r.data_fim) : 0;
         }
@@ -868,10 +955,10 @@
   MOD.servico = {
     PRIORIDADES, STATUS_BASE, TIPOS_RECURSO, ErroNegocio,
     hojePadrao, diasSemana: diasSemanaCfg, calendario,
-    criarProjeto, atualizarProjeto, excluirProjeto, recalcular, calcularCaminhoCritico, compactarProjeto,
+    criarProjeto, duplicarProjeto, atualizarProjeto, excluirProjeto, recalcular, calcularCaminhoCritico, compactarProjeto,
     criarTarefa, atualizarTarefa, atualizarProgresso, excluirTarefa, moverTarefa,
     definirPredecessoras, definirAlocacoes, criarRecurso, atualizarRecurso, excluirRecurso, listarRecursos,
-    obterCalendario, definirDiasSemana, definirExcecao, removerExcecao,
+    obterCalendario, definirDiasSemana, definirHorasSemana, horasSemana, definirExcecao, removerExcecao,
     agendaRecursos, cargaTrabalho, listarTarefas, verificarAtrasos, ganttData, dashboard,
     historico, historicoCompleto, nivelarRecursos,
   };

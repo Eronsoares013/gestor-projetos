@@ -44,6 +44,7 @@
     if (tipo === 'str') r = cStr(v);
     else if (tipo === 'int') r = cInt(v);
     else if (tipo === 'bool') r = cBool(v);
+    else if (tipo === 'num') r = (typeof v === 'number' && Number.isFinite(v)) ? v : falha('Input should be a valid number', 'float_type');
     else if (Array.isArray(tipo)) {
       r = tipo.slice(1).includes(v) ? v : falha('Input should be ' + tipo.slice(1).map((x) => "'" + x + "'").join(', '), 'literal_error');
     } else if (tipo.lista) {
@@ -91,6 +92,8 @@
     MoverIn: { direcao: { t: ['lit', 'cima', 'baixo', 'recuar', 'avancar'], req: true, nulo: false } },
     RecursoIn: { nome: { t: 'str' }, tipo: { t: ['lit', 'pessoa', 'equipe', 'equipamento'] }, capacidade: { t: 'int' } },
     SemanaIn: { dias: { t: { lista: 'int' }, req: true, nulo: false } },
+    DuplicarIn: { nome: { t: 'str' }, data_inicio: { t: 'str' } },
+    HorasIn: { horas: { t: { lista: 'num' }, req: true, nulo: false } },
     ExcecaoIn: { data: { t: 'str', req: true, nulo: false }, util: { t: 'bool', req: true, nulo: false }, descricao: { t: 'str', nulo: false } },
   };
   MODELOS.TarefaIn = {
@@ -146,6 +149,7 @@
   };
 
   rota('GET', '/api/projetos', {}, (c) => S.ganttData(c.conn).projetos);
+  rota('POST', '/api/projetos/{pid}/duplicar', { ints: ['pid'], body: 'DuplicarIn', escrita: true, status: 201 }, (c) => S.duplicarProjeto(c.conn, c.p.pid, c.dados, c.usuario));
   rota('POST', '/api/projetos', { body: 'ProjetoIn', escrita: true, status: 201 }, (c) => S.criarProjeto(c.conn, c.dados, c.usuario));
   rota('PATCH', '/api/projetos/{pid}', { ints: ['pid'], body: 'ProjetoIn', escrita: true }, (c) => S.atualizarProjeto(c.conn, c.p.pid, c.dados, c.usuario));
   rota('DELETE', '/api/projetos/{pid}', { ints: ['pid'], escrita: true }, (c) => { S.excluirProjeto(c.conn, c.p.pid, c.usuario); return { ok: true }; });
@@ -192,6 +196,7 @@
 
   rota('GET', '/api/calendario', {}, (c) => S.obterCalendario(c.conn));
   rota('PUT', '/api/calendario/semana', { body: 'SemanaIn', escrita: true }, (c) => S.definirDiasSemana(c.conn, c.dados.dias));
+  rota('PUT', '/api/calendario/horas', { body: 'HorasIn', escrita: true }, (c) => S.definirHorasSemana(c.conn, c.dados.horas));
   rota('POST', '/api/calendario/excecoes', { body: 'ExcecaoIn', escrita: true, status: 201 },
     (c) => S.definirExcecao(c.conn, c.dados.data, c.dados.util, 'descricao' in c.dados ? c.dados.descricao : ''));
   rota('DELETE', '/api/calendario/excecoes/{data}', { escrita: true }, (c) => S.removerExcecao(c.conn, c.p.data));
@@ -387,7 +392,7 @@
         if (t === 'config') continue;
         tabelas[t] = conn.all('SELECT * FROM ' + t + ' ORDER BY ' + (t === 'calendario_excecoes' ? 'data' : 'id'));
       }
-      tabelas.config = [{ chave: 'dias_semana', valor: S.diasSemana(conn).join(',') }];
+      tabelas.config = conn.all("SELECT chave, valor FROM config WHERE chave IN ('dias_semana','horas_semana') ORDER BY chave").map((c) => ({ chave: c.chave, valor: c.valor }));
       return { formato: 1, tabelas };
     };
 
@@ -408,8 +413,9 @@
             conn.run('INSERT INTO ' + t + ' (' + ks.join(', ') + ') VALUES (' + ks.map(() => '?').join(', ') + ')', ks.map((c) => linha[c]));
           }
         }
-        const dias = (T.config || []).find((c) => c.chave === 'dias_semana');
-        if (dias) conn.run("INSERT INTO config (chave, valor) VALUES ('dias_semana', ?)", [String(dias.valor)]);
+        for (const c of (T.config || [])) {
+          if (c.chave === 'dias_semana' || c.chave === 'horas_semana') conn.run('INSERT OR REPLACE INTO config (chave, valor) VALUES (?, ?)', [c.chave, String(c.valor)]);
+        }
         const falhas = conn.all('PRAGMA foreign_key_check');
         if (falhas.length) throw new Error('Snapshot inconsistente: referência inválida em ' + falhas[0].table + '.');
         conn.commit();
