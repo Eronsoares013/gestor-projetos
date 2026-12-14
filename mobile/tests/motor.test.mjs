@@ -164,7 +164,7 @@ test('snapshot: formato, ida e volta (gantt-data idêntico), ids preservados e r
   await ok(a, 'POST', '/api/calendario/excecoes', { data: '2026-10-12', util: false, descricao: 'f' });
   const snap = a.exportarSnapshot();
   assert.equal(snap.formato, 1);
-  assert.deepEqual(Object.keys(snap.tabelas).sort(), ['alocacoes', 'calendario_excecoes', 'config', 'dependencias', 'historico', 'projetos', 'recursos', 'tarefas']);
+  assert.deepEqual(Object.keys(snap.tabelas).sort(), ['alocacoes', 'apontamentos', 'baselines', 'calendario_excecoes', 'config', 'dependencias', 'historico', 'projetos', 'recursos', 'tarefas']);
   assert.deepEqual(snap.tabelas.config, [{ chave: 'dias_semana', valor: '0,1,2,3,4,5' }]);
   assert.ok(snap.tabelas.tarefas[0].criado_em && 'folga' in snap.tabelas.tarefas[0] && 'pai_id' in snap.tabelas.tarefas[0]);
   assert.equal(snap.tabelas.tarefas.length, 42);
